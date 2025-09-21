@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Mysuru — KSRTC Real-Time Bus Tracker (Prototype)</title>
+
+  <!-- Leaflet -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <!-- Chart.js -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+  <style>
+    :root{--accent:#0ea5a4;--muted:#46646a}
+    html,body{height:100%;margin:0;font-family:Arial, sans-serif;background:#f3fbfb;color:#0b3b3a}
+    .layout{display:grid;grid-template-columns:1fr 450px;gap:10px;height:100vh;padding:10px}
+    #map{height:100%;border-radius:10px;box-shadow:0 4px 12px rgba(0,0,0,0.1)}
+    .panel{background:white;border-radius:10px;padding:12px;box-shadow:0 4px 12px rgba(0,0,0,0.05);overflow:auto}
+    h2{margin:0 0 8px;font-size:18px}
+    label{display:block;margin-top:8px;font-size:14px;color:var(--muted)}
+    select,input{width:100%;padding:8px;border-radius:6px;border:1px solid #dce7e7;margin-top:6px}
+    button{background:var(--accent);color:white;padding:8px 10px;border:none;border-radius:6px;cursor:pointer;margin-top:8px}
+    .routes-list{max-height:150px;overflow-y:auto;margin-top:5px}
+    .route-item{padding:8px;border:1px solid #e4f4f4;border-radius:6px;cursor:pointer;margin-bottom:6px}
+    .route-item.active{background:#e8fffe;border-color:var(--accent)}
+    .small{font-size:13px;color:var(--muted)}
+    table{width:100%;border-collapse:collapse;margin-top:8px}
+    th,td{padding:6px;text-align:left;border-bottom:1px solid #edf5f5;font-size:13px}
+    .bus-list{max-height:140px;overflow-y:auto;margin-top:6px}
+    .badge{display:inline-block;background:#eefaf9;color:#04514f;padding:4px 6px;border-radius:5px;font-weight:600;margin-right:4px;margin-bottom:4px}
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <div id="map" class="panel"></div>
+    <div class="panel">
+      <h2>KSRTC Bus Tracker — Mysuru</h2>
+      <div class="small">Pick a route, origin/destination, view all stops & buses arriving at your location.</div>
+
+      <div class="section">
+        <label>Route</label>
+        <div class="routes-list" id="routesList"></div>
+      </div>
+
+      <div class="section">
+        <label>Your location (or allow geolocation)</label>
+        <select id="originSelect">
+          <option value="user">Use device location</option>
+        </select>
+
+        <label>Destination stop on route</label>
+        <select id="destinationSelect"></select>
+
+        <div style="display:flex;gap:8px">
+          <button id="btnShowArrivals">Show buses arriving</button>
+          <button id="btnToggleSim">Start Simulation</button>
+        </div>
+      </div>
+
+      <div class="section">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <div class="small">Bus numbers on this route: <strong id="routeBusCount">0</strong></div>
+          <div class="small">Mode: <strong id="modeLabel">Simulation</strong></div>
+        </div>
+        <div class="bus-list" id="busNumbers"></div>
+      </div>
+
+      <div class="section">
+        <h3 class="small">Stops on this route</h3>
+        <ul id="stopList" style="padding-left:0; list-style:none;max-height:150px;overflow:auto;"></ul>
+      </div>
+
+      <div class="section">
+        <h3 class="small">Buses arriving at your location</h3>
+        <table id="arrivalsTable">
+          <thead><tr><th>Bus No.</th><th>ETA</th><th>Distance</th><th>Next Stop</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+
+      <div class="section">
+        <h3 class="small">Schedule (Mysuru → Nanjangud – sample times)</h3>
+        <table id="scheduleTable">
+          <thead><tr><th>Departure time (Mysuru Bus Stand)</th><th>Notes</th></tr></thead>
+          <tbody>
+            <tr><td>06:00 AM</td><td>Express / Normal</td></tr>
+            <tr><td>07:00 AM</td><td>Every 30 mins</td></tr>
+            <tr><td>08:00 AM</td><td>Every 20-30 mins</td></tr>
+            <!-- Add more times as per KSRTC -->
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+<script>
+// ================== Sample data for Mysuru bus stands =================
+const BUS_STANDS = [
+  {name:'Mysuru KSRTC Bus Stand', lat:12.3072, lon:76.6536},
+  {name:'Yadavagiri Bus Stop', lat:12.3085, lon:76.6572},
+  {name:'Vijayanagar Bus Stop', lat:12.3140, lon:76.6675},
+  {name:'Srirampura', lat:12.3250, lon:76.6780},
+  {name:'Nanjangud Bus Stand', lat:12.1393, lon:76.6906},
+];
+
+// ================== Routes with stops =================
+const ROUTES = {
+  Mysuru_Nanjangud: {
+    id: 'Mysuru_Nanjangud',
+    name: 'Mysuru → Nanjangud (KSRTC)',
+    stops: [
+      {name:'Mysuru KSRTC Bus Stand', lat:12.3072, lon:76.6536},
+      {name:'Yadavagiri Bus Stop', lat:12.3085, lon:76.6572},
+      {name:'Vijayanagar Bus Stop', lat:12.3140, lon:76.6675},
+      {name:'Srirampura', lat:12.3250, lon:76.6780},
+      {name:'Nanjangud Bus Stand', lat:12.1393, lon:76.6906}
+    ],
+    timetable: [0, 15, 30, 45, 70] // minutes from route start
+  },
+};
+
+// ================== Map setup =================
+const map = L.map('map', {preferCanvas:true}).setView([12.3072,76.6536], 13);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom:19, attribution:'© OpenStreetMap contributors'}).addTo(map);
+
+const routeLayer = L.layerGroup().addTo(map);
+const stopsLayer = L.layerGroup().addTo(map);
+const busesLayer = L.layerGroup().addTo(map);
+let userMarker = null;
+
+// ================== UI Elements =================
+const routesListEl = document.getElementById('routesList');
+const originSelect = document.getElementById('originSelect');
+const destSelect = document.getElementById('destinationSelect');
+const btnShowArrivals = document.getElementById('btnShowArrivals');
+const btnToggleSim = document.getElementById('btnToggleSim');
+const busNumbersEl = document.getElementById('busNumbers');
+const routeBusCountEl = document.getElementById('routeBusCount');
+const modeLabel = document.getElementById('modeLabel');
+const stopListEl = document.getElementById('stopList');
+const arrivalsBody = document.querySelector('#arrivalsTable tbody');
+
+// ================== Helpers =================
+function haversine([lat1,lon1],[lat2,lon2]){
+  const R=6371000; const toR=Math.PI/180;
+  const dLat=(lat2-lat1)*toR, dLon=(lon2-lon1)*toR;
+  const a=Math.sin(dLat/2)**2 + Math.cos(lat1*toR)*Math.cos(lat2*toR)*Math.sin(dLon/2)**2;
+  return R*2*Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+}
+function formatM(s){ const m = Math.round(s/60); return m<=0? '<1 min': m+' min'; }
+function formatD(m){ if(m<1000) return Math.round(m)+' m'; return (m/1000).toFixed(1)+' km'; }
+
+// ================== Populate origin stops =================
+function populateOriginStops(){
+  BUS_STANDS.forEach(bs=>{
+    const opt = document.createElement('option');
+    opt.value = bs.name;
+    opt.textContent = bs.name;
+    originSelect.appendChild(opt);
+  });
+}
+
+// ================== Routes UI =================
+let selectedRoute = null;
+function initRoutesList(){
+  Object.values(ROUTES).forEach(rt=>{
+    const div = document.createElement('div');
+    div.className = 'route-item';
+    div.textContent = rt.name;
+    div.dataset.rid = rt.id;
+    div.onclick = ()=>{
+      document.querySelectorAll('.route-item').forEach(d=>d.classList.remove('active'));
+      div.classList.add('active');
+      selectRoute(rt.id);
+    };
+    routesListEl.appendChild(div);
+  });
+  const first = routesListEl.querySelector('.route-item');
+  if(first){
+    first.classList.add('active');
+    selectRoute(first.dataset.rid);
+  }
+}
+
+// ================== Draw route =================
+function selectRoute(rid){
+  selectedRoute = ROUTES[rid];
+  routeLayer.clearLayers(); stopsLayer.clearLayers(); busesLayer.clearLayers();
+  const latlngs = selectedRoute.stops.map(s=>[s.lat,s.lon]);
+  L.polyline(latlngs, {color:'#0ea5a4', weight:4, opacity:0.8}).addTo(routeLayer);
+
+  stopListEl.innerHTML='';
+  selectedRoute.stops.forEach((s,i)=>{
+    const li = document.createElement('li'); li.textContent = `${i+1}. ${s.name}`;
+    stopListEl.appendChild(li);
+    L.circleMarker([s.lat,s.lon], {radius:6, fillColor:'#fff', color:'#0ea5a4', weight:2})
+      .addTo(stopsLayer)
+      .bindTooltip(`${s.name} (${i+1})`);
+  });
+
+  destSelect.innerHTML='';
+  selectedRoute.stops.forEach((s,i)=>{
+    const opt = document.createElement('option'); opt.value=i; opt.textContent=s.name;
+    destSelect.appendChild(opt);
+  });
+
+  renderETABar(selectedRoute);
+}
+
+// ================== ETA chart =================
+let etaChart = null;
+function renderETABar(route){ /* optional, can add canvas */ }
+
+// ================== Simulation =================
+let simulationOn=false, simTimer=null;
+const SIM_INTERVAL=3000;
+let busesSim={};
+function makeBusNumber(){ const prefixes=['KA-09','KA-55','KA-18','MYR']; return prefixes[Math.floor(Math.random()*prefixes.length)] + '-' + (100+Math.floor(Math.random()*800)); }
+function spawnBuses(){ busesSim={}; if(selectedRoute){ for(let i=0;i<3;i++){ const bn=makeBusNumber(); const start=Math.random()*(selectedRoute.stops.length-1); const speed=0.02+Math.random()*0.03; const speed_mps=8+Math.random()*8; busesSim[bn]={routeId:selectedRoute.id,pos:start,speed,speed_mps}; } } }
+function simStep(){ Object.values(busesSim).forEach(b=>{ b.pos+=b.speed; if(b.pos>selectedRoute.stops.length-1) b.pos=0; }); renderBuses(); updateArrivals(); }
+function renderBuses(){ busesLayer.clearLayers(); let count=0; for(const [bn,b] of Object.entries(busesSim)){ const rt=ROUTES[b.routeId]; const idx=Math.floor(b.pos); const frac=b.pos-idx; const s1=rt.stops[idx]; const s2=rt.stops[Math.min(idx+1,rt.stops.length-1)]; const lat=s1.lat+(s2.lat-s1.lat)*frac; const lon=s1.lon+(s2.lon-s1.lon)*frac; L.circleMarker([lat,lon],{radius:7,fillColor:'#0ea5a4',color:'#064e4b',weight:2}).addTo(busesLayer).bindPopup(`${bn}<br>Route: ${rt.name}<br>Next Stop: ${rt.stops[Math.min(idx+1,rt.stops.length-1)].name}`); count++; } routeBusCountEl.textContent=count; showBusNumbers(); }
+function showBusNumbers(){ busNumbersEl.innerHTML=''; for(const bn in busesSim){ const b=busesSim[bn]; if(b.routeId===selectedRoute.id){ const span=document.createElement('span'); span.className='badge'; span.textContent=bn; busNumbersEl.appendChild(span); } } }
+
+// ================== User marker =================
+function setUserMarker(lat,lon,name='You'){ if(userMarker) map.removeLayer(userMarker); userMarker=L.marker([lat,lon],{title:name}).addTo(map).bindPopup(name).openPopup(); }
+function locateDevice(){ if(navigator.geolocation){ navigator.geolocation.getCurrentPosition(pos=>{ setUserMarker(pos.coords.latitude,pos.coords.longitude,'You (Device)'); }, err=>console.warn('Geo err', err), {timeout:8000, maximumAge:300000}); } }
+originSelect.addEventListener('change',()=>{ const val=originSelect.value; if(val==='user'){ locateDevice(); } else { const stand=BUS_STANDS.find(s=>s.name===val); if(stand){ setUserMarker(stand.lat,stand.lon,val); map.setView([stand.lat,stand.lon],13); } } updateArrivals(); });
+
+// ================== Arrival / ETA =================
+function getUserLoc(){ if(!userMarker) return null; const ll=userMarker.getLatLng(); return [ll.lat,ll.lng]; }
+function computeETAandDistance(bus,targetLatLon){ const rt=ROUTES[bus.routeId]; const idx=Math.floor(bus.pos); const frac=bus.pos-idx; const s1=rt.stops[idx]; const s2=rt.stops[Math.min(idx+1,rt.stops.length-1)]; const lat=s1.lat+(s2.lat-s1.lat)*frac; const lon=s1.lon+(s2.lon-s1.lon)*frac; const dist=haversine([lat,lon],targetLatLon); const speed=bus.speed_mps||8; const secs=dist/Math.max(0.5,speed); return {secs,dist,nextStop:rt.stops[Math.min(idx+1,rt.stops.length-1)].name}; }
+function updateArrivals(){ const userLoc=getUserLoc(); arrivalsBody.innerHTML=''; if(!userLoc){ const tr=document.createElement('tr'); tr.innerHTML=`<td colspan="4" class="small">Set your origin (or allow device location)</td>`; arrivalsBody.appendChild(tr); return; } const rows=[]; for(const [bn,b] of Object.entries(busesSim)){ if(b.routeId!==selectedRoute.id) continue; const {secs,dist,nextStop}=computeETAandDistance(b,userLoc); rows.push({bus:bn,secs,dist,nextStop}); } rows.sort((a,b)=>a.secs-b.secs); if(rows.length===0){ const tr=document.createElement('tr'); tr.innerHTML=`<td colspan="4" class="small">No buses currently running on this route</td>`; arrivalsBody.appendChild(tr); } else { rows.forEach(r=>{ const tr=document.createElement('tr'); tr.innerHTML=`<td>${r.bus}</td><td>${formatM(r.secs)}</td><td>${formatD(r.dist)}</td><td>${r.nextStop}</td>`; arrivalsBody.appendChild(tr); }); } }
+
+// ================== Buttons =================
+btnShowArrivals.addEventListener('click',()=>{ updateArrivals(); });
+btnToggleSim.addEventListener('click',()=>{
+  if(simulationOn){ simulationOn=false; btnToggleSim.textContent='Start Simulation'; modeLabel.textContent='Stopped'; clearInterval(simTimer); busesLayer.clearLayers(); routeBusCountEl.textContent='0'; busNumbersEl.innerHTML='<div class="small">Simulation off</div>'; }
+  else{ if(!selectedRoute) return; spawnBuses(); simulationOn=true; btnToggleSim.textContent='Stop Simulation'; modeLabel.textContent='Simulation'; renderBuses(); simTimer=setInterval(simStep,SIM_INTERVAL); }
+});
+
+// ================== Init =================
+populateOriginStops();
+initRoutesList();
+selectRoute(Object.keys(ROUTES)[0]);
+locateDevice();
+
+</script>
+</body>
+</html>
